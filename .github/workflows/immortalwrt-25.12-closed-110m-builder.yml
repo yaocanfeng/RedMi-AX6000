@@ -45,7 +45,32 @@ jobs:
         sudo mkdir -p /workdir
         sudo chown $USER:$GROUPS /workdir
 
-       - name: Build OpenVPN without DCO
+    - name: Clone source code
+      working-directory: /workdir
+      run: |
+        git clone -b "$REPO_BRANCH" --single-branch --filter=blob:none "$REPO_URL" openwrt
+        ln -s /workdir/openwrt "$GITHUB_WORKSPACE/openwrt"
+
+    - name: Load custom feeds
+      run: |
+        if [ -f "$FEEDS_CONF" ]; then cp "$FEEDS_CONF" openwrt/feeds.conf.default; fi
+        cd openwrt
+        bash "$GITHUB_WORKSPACE/$DIY_P1_SH"
+
+    - name: Update feeds
+      run: cd openwrt && ./scripts/feeds update -a
+
+    - name: Install feeds
+      run: cd openwrt && ./scripts/feeds install -a
+
+    - name: Load custom configuration
+      run: |
+        if [ -d files ]; then cp -a files openwrt/; fi
+        cp "$CONFIG_FILE" openwrt/.config
+        cd openwrt
+        bash "$GITHUB_WORKSPACE/$DIY_P2_SH"
+
+    - name: Build OpenVPN without DCO
       run: |
         set -eu
         cd openwrt
