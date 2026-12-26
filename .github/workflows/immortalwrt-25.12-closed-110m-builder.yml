@@ -45,82 +45,47 @@ jobs:
         sudo mkdir -p /workdir
         sudo chown $USER:$GROUPS /workdir
 
-    - name: Clone source code
-      working-directory: /workdir
+       - name: Build OpenVPN without DCO
       run: |
-        df -hT $PWD
-        git clone -b $REPO_BRANCH --single-branch --filter=blob:none $REPO_URL openwrt
-        ln -sf /workdir/openwrt $GITHUB_WORKSPACE/openwrt
-
-    - name: Load custom feeds
-      run: |
-        [ -e $FEEDS_CONF ] && mv $FEEDS_CONF openwrt/feeds.conf.default
-        chmod +x $DIY_P1_SH
+        set -eu
         cd openwrt
-        $GITHUB_WORKSPACE/$DIY_P1_SH
 
-    - name: Update feeds
-      run: cd openwrt && ./scripts/feeds update -a
+        echo 'CONFIG_PACKAGE_openvpn-openssl=y' >> .config
+        echo '# CONFIG_OPENVPN_openssl_ENABLE_DCO is not set' >> .config
 
-    - name: Install feeds
-      run: cd openwrt && ./scripts/feeds install -a
-
-    - name: Load custom configuration
-      run: |
-        [ -e files ] && mv files openwrt/files
-        [ -e $CONFIG_FILE ] && mv $CONFIG_FILE openwrt/.config
-        chmod +x $DIY_P2_SH
-        cd openwrt
-        $GITHUB_WORKSPACE/$DIY_P2_SH
-
-    - name: Download package
-      run: |
-        cd openwrt
         make defconfig
+
+        grep -Fxq 'CONFIG_PACKAGE_openvpn-openssl=y' .config
+        grep -Fxq '# CONFIG_OPENVPN_openssl_ENABLE_DCO is not set' .config
+
         make download -j8
-        find dl -size -1024c -exec ls -l {} \;
-        find dl -size -1024c -exec rm -f {} \;
+        make -j"$(nproc)" || make -j1 V=s
 
-    - name: Compile the firmware
-      id: compile
-      run: |
-        cd openwrt
-        echo -e "$(nproc) thread compile"
-        make -j$(nproc) || make -j1 || make -j1 V=s
-        echo "status=success" >> $GITHUB_OUTPUT
-        grep '^CONFIG_TARGET_DEVICE_.*=y' .config | sed -r 's/.*DEVICE_(.*)=y/\1/' > DEVICE_NAME
-        [ -s DEVICE_NAME ] && echo "DEVICE_NAME=_$(cat DEVICE_NAME)" >> $GITHUB_ENV
-        echo "FILE_DATE=_$(date +"%Y%m%d%H%M")" >> $GITHUB_ENV
+        out="$GITHUB_WORKSPACE/openvpn-out"
+        mkdir -p "$out/keys"
 
-    - name: Organize files
-      if: env.UPLOAD_FIRMWARE == 'true' && !cancelled()
-      run: |
-        cd openwrt/bin/targets/*/*
-        rm -rf packages
-        echo "FIRMWARE=$PWD" >> $GITHUB_ENV
+        pkg=$(find bin -type f -name 'openvpn-openssl-*.apk' -print -quit)
+        test -n "$pkg"
 
-    - name: Upload firmware directory
+        cp "$pkg" "$out/"
+        cp public-key.pem "$out/keys/ax6000-openvpn.pem"
+
+        apk="$PWD/staging_dir/host/bin/apk"
+
+        "$apk" adbsign --sign-key "$PWD/private-key.pem" "$out"/*.apk
+        "$apk" verify --keys-dir "$out/keys" "$out"/*.apk
+
+        "$apk" adbdump --keys-dir "$out/keys" "$out"/*.apk > "$RUNNER_TEMP/pkg.txt"
+
+        grep -q 'kmod-tun' "$RUNNER_TEMP/pkg.txt"
+
+        if grep -q 'kmod-ovpn' "$RUNNER_TEMP/pkg.txt"; then
+          exit 1
+        fi
+
+    - name: Upload OpenVPN
       uses: actions/upload-artifact@v4
-      if: env.UPLOAD_FIRMWARE == 'true' && !cancelled()
       with:
-        name: OpenWrt_firmware${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
-        path: ${{ env.FIRMWARE }}
-
-    - name: Generate release tag
-      id: tag
-      if: env.UPLOAD_RELEASE == 'true' && steps.compile.outcome == 'success' && !cancelled()
-      run: |
-        echo "release_tag=$(date +"%Y.%m.%d-%H%M")-${{ env.FIRMWARE_TAG }}" >> $GITHUB_OUTPUT
-        touch release.txt
-
-    - name: Upload firmware to release
-      uses: softprops/action-gh-release@v2
-      if: env.UPLOAD_RELEASE == 'true' && steps.compile.outcome == 'success' && !cancelled()
-      with:
-        tag_name: ${{ steps.tag.outputs.release_tag }}
-        name: ImmortalWrt AX6000 Closed Driver 110m ${{ steps.tag.outputs.release_tag }}
-        body_path: release.txt
-        files: ${{ env.FIRMWARE }}/*
-        overwrite_files: true
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        name: AX6000-OpenVPN
+        path: openvpn-out/
+        if-no-files-found: error
