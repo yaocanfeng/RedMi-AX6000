@@ -83,6 +83,8 @@ jobs:
         grep -Fxq 'CONFIG_PACKAGE_openvpn-openssl=y' .config
         grep -Fxq '# CONFIG_OPENVPN_openssl_ENABLE_DCO is not set' .config
 
+        sed -i 's|/bin/apk mkpkg |/bin/apk mkpkg $(if $(filter openvpn-openssl,$(1)),--sign-key $(BUILD_KEY_APK_SEC)) |' include/package-pack.mk
+        grep -Fq '$(filter openvpn-openssl,$(1)),--sign-key $(BUILD_KEY_APK_SEC)' include/package-pack.mk
         make download -j8
         make -j"$(nproc)" || make -j1 V=s
 
@@ -97,7 +99,6 @@ jobs:
 
         apk="$PWD/staging_dir/host/bin/apk"
 
-        "$apk" adbsign --sign-key "$PWD/private-key.pem" "$out"/*.apk
         "$apk" verify --keys-dir "$out/keys" "$out"/*.apk
 
         "$apk" adbdump --keys-dir "$out/keys" "$out"/*.apk > "$RUNNER_TEMP/pkg.txt"
